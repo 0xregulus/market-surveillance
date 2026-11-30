@@ -1,89 +1,126 @@
 # Crypto Market Surveillance Demo
 
-Synthetic end-to-end workflow that simulates a cryptocurrency exchange, injects manipulation patterns, and runs baseline surveillance + ML scoring. Alerts land in SQLite, CSV snapshots, and an interactive notebook for monitoring/case management.
+A Python pipeline that simulates a crypto exchange, plants known manipulation patterns in the data, and catches them with 14 surveillance rules plus unsupervised ML scoring, with a Jupyter notebook for alert triage.
 
-## Why this project?
-- **Rapid prototyping:** Spin up a fully synthetic venue with realistic noise plus deterministic abusive behaviors to validate detection logic without live data.
-- **Rule + ML contrast:** See how classic surveillance heuristics complement unsupervised learning for outlier discovery.
-- **Investigative UX:** Notebook doubles as a lightweight case hub with contextual plots, float-share tables, shared-IP clusters, and ML leaderboards.
+## What it does and why
 
-## Features
-- Generates synthetic accounts, trades, and order book events with embedded scenarios: wash trading, ping-pong bursts, pump & dump, spoofing, front-running, account-message bursts, layering ladders, and cross-venue price shocks.
-- Adds bespoke account-deviation bursts so profiles can drift sharply from historical norms.
-- Trades and orders are tagged with venues while a position snapshot quantifies float share per account, enabling venue-aware and concentration rules.
-- Embedded network metadata (device fingerprints + IP subnets) power behavioral clustering scenarios to mimic insider collaboration.
-- Unsupervised ML (IsolationForest + KMeans distance on engineered behavioral vectors) ranks anomalous accounts and feeds those scores into the alert stream plus the monitoring notebook.
-- Surveillance engine runs multiple rules: self-trades, bilateral ping-pong loops, extreme price moves vs rolling baseline, abnormal volume spikes, spoofing via order cancellations, account profile deviations, position concentration, message-rate spikes, cancel-to-fill surges, layering sequences, cross-market divergence, network collusion, ML behavioral anomalies, and front-running around large prints.
-- Alerts persisted to `data/alerts.sqlite` plus CSV snapshot for offline review.
-- Notebook (`notebooks/surveillance_dashboard.ipynb`) now plots price, aggressor volume, order-book imbalance, and includes an interactive case-management widget for alert triage.
+Exchange surveillance teams need to detect abuse such as wash trading, spoofing, pump & dump and front-running. Building and testing detection logic against live order flow is slow and hard to verify, because you rarely know which activity was actually abusive. This project generates a **fully synthetic venue**: realistic background trading plus scripted manipulation scenarios. The detectors then run against data where the abuse is known, so you can see what each rule catches.
 
-## Surveillance Rules
-- **Self-trade (wash trading)** – flags trades where the buyer and seller account ids match, signaling intentional volume inflation or manipulation.
-- **Ping-pong loops** – detects rapid back-and-forth trading between two accounts within a short window, often used to manipulate prints or paint the tape.
-- **Extreme price moves** – monitors each asset’s rolling mean/std; generates alerts when a trade price deviates >4.5σ, capturing pump/dump bursts.
-- **Per-account volume spikes** – compares each account’s 2-hour notional sum against its trailing 12-hour baseline to surface abnormal participation.
-- **Spoofing/layering** – identifies large orders canceled within seconds of submission, indicative of intent to mislead order-book liquidity.
-- **Front-running** – looks for accounts entering just before a large aggressive trade, then exiting quickly for ≥25 bps profit, suggesting use of non-public flow.
-- **Account profile deviation** – leverages stored account baselines to detect retail/low-activity accounts whose rolling notional suddenly exceeds their norm by 12× within a 3-hour window.
-- **Position concentration** – flags accounts whose net size controls ≥20% of an asset’s float (with ≥$1M exposure), highlighting cornering attempts.
-- **Message-rate spike** – monitors per-account order submissions per minute and alerts when a trader floods the venue with >45 instructions in 60 seconds.
-- **Cancel-to-fill surge** – tracks rolling 30-minute cancel/fill ratios, flagging accounts that cancel six or more orders for every fill while sending at least 20 messages.
-- **Multi-level layering** – spots monotonic stacks of ≥4 canceled orders at escalating/descending price levels within 90 seconds, indicative of layered spoofing.
-- **Cross-market divergence** – resamples prices by venue and highlights windows where venue spreads exceed 2%, suggesting dislocations or manipulative prints.
-- **Network collusion** – clusters accounts by IP/device fingerprints and flags windows where ≥3 accounts push the same asset/direction within 60s, hinting at coordinated manipulation.
-- **ML behavioral anomalies** – IsolationForest ingests aggregated trade/order/position features to spot outlier accounts that deviate from learned norms even when they avoid individual rule triggers.
+One run of the pipeline:
 
-## Architecture at a glance
-1. **Data generation (`market_surveillance.data_generator`)**  
-   - Builds accounts enriched with region, risk tier, device fingerprint, IP subnet, and behavioral clusters.  
-   - Synthesizes trades/orders/orders per venue while injecting scripted manipulations (pump & dump, spoofing, front-running, cross-market divergence, collusion loops).  
-   - Aggregates latest positions (net/gross exposure, float share, dominant venue).
-2. **Surveillance engine (`market_surveillance.engine`)**  
-   - Runs rule deck (`surveillance_rules.py`) + ML anomaly scoring (`ml_utils.py`).  
-   - Persists accounts/trades/orders/positions/alerts/ml_scores to `data/` and SQLite via `persistence.py`.  
-   - CLI entrypoint (`python -m market_surveillance.main`) orchestrates the run and prints JSON summary.
-3. **Analyst notebook (`notebooks/surveillance_dashboard.ipynb`)**  
-   - Auto-loads or regenerates data, draws price/volume/venue spreads, surfaces float-share & shared-IP tables, visualizes ML anomalies, and provides a filterable alert table with status + note capture.
+1. **Generates synthetic data** (deterministic seeds): 60 accounts, ~3,500 trades plus injected scenario trades, orders, and a position snapshot across 5 assets (`BTC-USD`, `ETH-USD`, `SOL-USD`, `XRP-USD`, `ALT-USD`) and 3 venues.
+2. **Injects manipulation scenarios**: wash trades, ping-pong bursts, pump & dump, front-running, account-deviation bursts, spoofing orders, order-message bursts, cross-venue price divergence and coordinated (collusion) sequences. Accounts carry device fingerprints and IP subnets so shared-infrastructure clusters can be modelled.
+3. **Scores accounts with ML**: two unsupervised detectors on an engineered per-account feature matrix (IsolationForest, and distance to the nearest KMeans centroid).
+4. **Runs the rule deck** and turns hits into `Alert` records (rule, severity, accounts, description, metadata, event time).
+5. **Persists results**: alerts go to SQLite, and every table goes to CSV under `data/`.
+6. **Notebook** loads the artifacts (or runs the engine if they are missing) for charts and a case-management widget.
 
-## Getting Started
-1. Create a UV-managed virtual environment and install dependencies (Python 3.10+).
-   ```bash
-   uv python install 3.10          # once per machine
-   uv venv --python 3.10 .venv
-   source .venv/bin/activate
-   uv pip install -e .
-   ```
-2. Run the surveillance pipeline (writes CSV artifacts and SQLite alerts under `data/`).
-   ```bash
-   python -m market_surveillance.main
-   ```
-3. Launch Jupyter to explore the monitoring notebook.
-   ```bash
-   jupyter notebook notebooks/surveillance_dashboard.ipynb
-   ```
+## Surveillance rules
 
-## Project Layout
+All 14 are in `surveillance_rules.py` and called from `run_all_rules`. The defaults below are the function parameters.
+
+| Rule | Flags when… |
+|---|---|
+| Self-trade (wash trading) | buyer and seller account are the same |
+| Ping-pong loops | the same two accounts trade with each other ≥ 6 times within 120 s |
+| Extreme price moves | trade price is ≥ 4.5σ from the asset's rolling (80-trade) mean |
+| Volume spike | an account's 2 h notional is ≥ 4× its 12 h rolling baseline |
+| Account profile deviation | an account's 3 h notional is ≥ 12× its stored baseline (min $250k) |
+| Position concentration | an account holds ≥ 20% of an asset's float with ≥ $1M exposure |
+| Cross-market divergence | 5-min venue prices for an asset differ by ≥ 2% |
+| Network collusion | ≥ 3 accounts sharing an IP subnet or device push the same asset and direction within 60 s |
+| ML behavioral anomaly | top-5 accounts flagged by each ML detector |
+| Spoofing | large order (≥ 350) canceled within 10 s |
+| Message-rate spike | ≥ 45 order messages from one account in 1 min |
+| Cancel-to-fill surge | cancel/fill ratio ≥ 6 with ≥ 20 messages in 30 min |
+| Multi-level layering | ≥ 4 canceled orders stacked at stepped price levels within 90 s |
+| Front-running | an account enters ≤ 45 s before a large print and exits within 90 s for ≥ 25 bps |
+
+## Architecture
+
+```mermaid
+flowchart LR
+    G[data_generator.py<br/>synthetic accounts, trades,<br/>orders, positions + injected scenarios]
+    ML[ml_utils.py<br/>IsolationForest +<br/>KMeans distance]
+    R[surveillance_rules.py<br/>14 rules → Alert]
+    E[engine.py<br/>SurveillanceEngine]
+    DB[(data/alerts.sqlite)]
+    CSV[data/*.csv]
+    NB[notebooks/<br/>surveillance_dashboard.ipynb]
+    CLI[main.py CLI] --> E
+    E --> G
+    G --> ML
+    G --> R
+    ML --> R
+    E -->|persistence.py| DB
+    E --> CSV
+    CSV --> NB
+    NB -. runs engine if CSVs missing .-> E
+```
+
+- **`SurveillanceEngine.run()`** generates the dataset, computes ML scores, runs all rules, writes alerts to SQLite through `AlertStore`, and (unless `--no-write` is set) writes the CSV artifacts.
+- **CLI** (`python -m market_surveillance.main`) prints a JSON summary of row and alert counts.
+- **Notebook**: dataset snapshot, float-share leaders, shared-IP clusters, price curves by asset, aggressor-volume leaders, order-book imbalance, cross-venue spreads, ML anomaly leaderboard, and an `ipywidgets` panel to filter alerts and set status and notes.
+
+## Tech stack
+
+Python 3.10+ · pandas · NumPy · scikit-learn · SQLite (stdlib `sqlite3`) · Plotly · Jupyter + ipywidgets · setuptools packaging, `uv` for environments
+
+## Running locally
+
+No API keys or environment variables are required.
+
+```bash
+# 1. Create an environment and install (Python 3.10+)
+uv python install 3.10          # once per machine
+uv venv --python 3.10 .venv
+source .venv/bin/activate
+uv pip install -e .
+
+# 2. Run the pipeline (writes to ./data relative to the current directory)
+python -m market_surveillance.main
+python -m market_surveillance.main --no-write   # skip CSV artifacts (SQLite alerts are still written)
+
+# 3. Explore the notebook
+jupyter notebook notebooks/surveillance_dashboard.ipynb
+```
+
+Run step 2 from the repo root so the notebook finds `data/`. A plain `pip install -e .` in any virtualenv also works.
+
+**Tests:** the repository has no automated test suite yet.
+
+## Project structure
+
 ```
 .
-├── data/                        # auto-generated artifacts (csv + sqlite)
-│   ├── accounts.csv
-│   ├── trades.csv
-│   ├── orders.csv
-│   ├── positions.csv
-│   └── ml_scores.csv
+├── data/                          # generated on run (git-ignored)
+│   ├── accounts.csv  trades.csv  orders.csv  positions.csv
+│   ├── ml_scores.csv  alerts_snapshot.csv
+│   └── alerts.sqlite
 ├── notebooks/
 │   └── surveillance_dashboard.ipynb
-├── src/
-│   └── market_surveillance/
-│       ├── data_generator.py    # synthetic data + scenario injectors
-│       ├── surveillance_rules.py# detection logic + Alert model
-│       ├── persistence.py       # SQLite alert store helper
-│       ├── engine.py            # orchestration + artifact writes
-│       └── main.py              # CLI entrypoint
+├── src/market_surveillance/
+│   ├── data_generator.py          # synthetic data + scenario injectors
+│   ├── ml_utils.py                # feature matrix + IsolationForest / KMeans scoring
+│   ├── surveillance_rules.py      # Alert model + 14 detection rules
+│   ├── persistence.py             # SQLite AlertStore
+│   ├── engine.py                  # orchestration + artifact writes
+│   ├── main.py / __main__.py      # CLI entrypoint
+│   └── __init__.py
 └── pyproject.toml
 ```
 
-## Extending
-- Add new rule functions under `surveillance_rules.py` and include them in `run_all_rules`.
-- Expand generators with additional behaviors to test coverage.
-- Wire additional ML detectors by adding feature engineering helpers in `ml_utils.py`, calling them from the engine, and exposing scores in the notebook.
+## Limitations and next steps
+
+- **Synthetic data only**: no connectors to real exchange feeds or market-data APIs.
+- **Untuned thresholds**: with the defaults, the volume-spike rule produces most of the alerts, and some rules may not fire on a given dataset. Thresholds need calibrating against the injected scenarios, ideally with per-rule precision/recall measured against the known injections.
+- **Batch, not streaming**: each run regenerates the whole dataset and processes it in memory with pandas.
+- **Alerts accumulate**: every run appends to `alerts.sqlite` with no de-duplication or run ID.
+- **Case management is session-only**: notebook statuses and notes are kept in memory and are not saved.
+- **No tests or CI**: unit tests for each rule against small fixture datasets would be the natural first addition.
+
+### Extending
+
+- Add a rule function in `surveillance_rules.py` and register it in `run_all_rules`.
+- Add scenario injectors in `data_generator.py` to test new behaviours.
+- Add ML detectors in `ml_utils.py` (each returns rows tagged with a `detector` name, which flow through to alerts and the notebook leaderboard).
